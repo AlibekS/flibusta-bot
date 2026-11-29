@@ -317,28 +317,125 @@ def handle_search(message):
     bot.send_message(message.chat.id, text, parse_mode='HTML', reply_markup=markup)
 
 
+FORMAT_BUTTONS = OrderedDict([
+    ("epub", "📘 EPUB"),
+    ("fb2", "📄 FB2"),
+    ("mobi", "📱 MOBI"),
+    ("pdf", "📕 PDF"),
+    ("djvu", "📗 DJVU"),
+    ("txt", "📝 TXT"),
+    ("rtf", "📝 RTF"),
+    ("doc", "📝 DOC"),
+    ("docx", "📝 DOCX"),
+    ("download", "💾 Оригинал"),
+])
+DEFAULT_FORMATS = ["epub", "fb2", "mobi"]
+
+BLOCKED_TEXT = (
+    "🔒 Эта книга недоступна для скачивания на Флибусте — скорее всего, "
+    "её удалили по требованию правообладателя.\n\n"
+    "Попробуйте другое издание из результатов поиска."
+)
+
+# Доступные форматы книги: страницу /b/ID не перекачиваем на каждый клик
+formats_cache = TTLCache(maxsize=2000, ttl=6 * 3600)
+# Защита от повторных нажатий, пока идёт скачивание
+_downloads_in_progress = set()
+_downloads_lock = threading.Lock()
+
+
+def get_book_formats(book_id):
+    """Форматы, ссылки на которые есть на странице книги.
+
+    [] — страница открылась, но ссылок на скачивание нет (книга заблокирована).
+    None — страницу получить не удалось, форматы неизвестны.
+    """
+    cached = formats_cache.get(book_id)
+    if cached is not None:
+        return cached
+
+    def is_book_page(res):
+        return f"/b/{book_id}" in res.text
+
+    try:
+        res = flibusta.get(f"/b/{book_id}", validate=is_book_page)
+    except MirrorUnavailable:
+        raise
+    except requests.RequestException as e:
+        log.warning("Не удалось открыть страницу книги %s: %s", book_id, e)
+        return None
+    if res.status_code != 200 or not is_book_page(res):
+        log.warning("Страница книги %s: HTTP %s, %s", book_id, res.status_code, res.url)
+        return None
+
+    soup = BeautifulSoup(res.text, 'html.parser')
+    pattern = re.compile(rf'^(?:https?://[^/]+)?/b/{book_id}/([a-z0-9]+)/?$')
+    found = []
+    for a in soup.find_all('a', href=True):
+        m = pattern.match(a['href'])
+        if m and m.group(1) in FORMAT_BUTTONS and m.group(1) not in found:
+            found.append(m.group(1))
+    found.sort(key=list(FORMAT_BUTTONS).index)
+    log.info("Книга %s: доступные форматы %s", book_id, found or "нет")
+    formats_cache.set(book_id, found)
+    return found
+
+
 @bot.callback_query_handler(func=lambda call: call.data.startswith('book_'))
 def callback_book_select(call):
     book_id = call.data.split('_')[1]
     bot.answer_callback_query(call.id)
+    bot.send_chat_action(call.message.chat.id, 'typing')
 
-    markup = telebot.types.InlineKeyboardMarkup()
-    markup.add(
-        telebot.types.InlineKeyboardButton("📘 EPUB", callback_data=f"dl_{book_id}_epub"),
-        telebot.types.InlineKeyboardButton("📄 FB2", callback_data=f"dl_{book_id}_fb2"),
-        telebot.types.InlineKeyboardButton("📱 MOBI", callback_data=f"dl_{book_id}_mobi"),
-    )
+    try:
+        formats = get_book_formats(book_id)
+    except MirrorUnavailable:
+        bot.send_message(call.message.chat.id, UNAVAILABLE_TEXT)
+        return
+
+    if formats == []:
+        bot.send_message(call.message.chat.id, BLOCKED_TEXT)
+        return
+
+    markup = telebot.types.InlineKeyboardMarkup(row_width=3)
+    markup.add(*[
+        telebot.types.InlineKeyboardButton(FORMAT_BUTTONS[f], callback_data=f"dl_{book_id}_{f}")
+        for f in (formats or DEFAULT_FORMATS)
+    ])
 
     # Отправляем новым сообщением, чтобы не затирать список результатов —
     # так пользователь может вернуться и выбрать другую книгу.
     bot.send_message(call.message.chat.id, "Выберите формат для скачивания:", reply_markup=markup)
 
 
+def is_book_file(res):
+    # Вместо файла может прийти HTML-страница (заглушка провайдера, капча,
+    # сообщение о блокировке книги)
+    return 'text/html' not in res.headers.get('content-type', '')
+
+
 @bot.callback_query_handler(func=lambda call: call.data.startswith('dl_'))
 def callback_download(call):
     _, book_id, fmt = call.data.split('_')
+    key = (call.message.chat.id, book_id, fmt)
 
-    bot.answer_callback_query(call.id, f"Скачиваю в формате {fmt.upper()}...")
+    with _downloads_lock:
+        busy = key in _downloads_in_progress
+        if not busy:
+            _downloads_in_progress.add(key)
+    if busy:
+        bot.answer_callback_query(call.id, "Уже скачиваю, подождите…")
+        return
+
+    try:
+        bot.answer_callback_query(call.id, f"Скачиваю в формате {fmt.upper()}...")
+        _download(call, book_id, fmt)
+    finally:
+        with _downloads_lock:
+            _downloads_in_progress.discard(key)
+
+
+def _download(call, book_id, fmt):
     bot.send_chat_action(call.message.chat.id, 'upload_document')
 
     cached_id = file_id_cache.get((book_id, fmt))
@@ -349,18 +446,26 @@ def callback_download(call):
         except telebot.apihelper.ApiTelegramException:
             pass  # file_id протух — скачаем заново
 
-    def is_book_file(res):
-        # Вместо файла может прийти HTML-страница (заглушка провайдера, капча)
-        return 'text/html' not in res.headers.get('content-type', '')
-
     try:
         res = flibusta.get(f"/b/{book_id}/{fmt}", validate=is_book_file, timeout=90)
         if res.status_code != 200 or not is_book_file(res):
-            bot.send_message(
-                call.message.chat.id,
-                f"⚠️ Формат <b>{fmt.upper()}</b> недоступен для этой книги. Попробуйте другой формат.",
-                parse_mode='HTML',
+            log.warning(
+                "Книга %s (%s) не скачалась: HTTP %s, %s, %s, начало ответа: %r",
+                book_id, fmt, res.status_code, res.headers.get('content-type'),
+                res.url, res.text[:300],
             )
+            # Перепроверяем страницу книги: если ссылок на скачивание нет
+            # совсем — значит, книга заблокирована, а не «нет формата».
+            formats_cache.set(book_id, None)
+            formats = get_book_formats(book_id)
+            if formats == []:
+                bot.send_message(call.message.chat.id, BLOCKED_TEXT)
+            else:
+                bot.send_message(
+                    call.message.chat.id,
+                    f"⚠️ Формат <b>{fmt.upper()}</b> недоступен для этой книги. Попробуйте другой формат.",
+                    parse_mode='HTML',
+                )
             return
 
         if len(res.content) > TELEGRAM_FILE_LIMIT:
@@ -380,7 +485,7 @@ def callback_download(call):
             except (UnicodeEncodeError, UnicodeDecodeError):
                 filename = fname_match[0]
         if not filename:
-            filename = f"book_{book_id}.{fmt}"
+            filename = f"book_{book_id}.{fmt if fmt != 'download' else 'bin'}"
 
         file_data = io.BytesIO(res.content)
         file_data.name = filename
