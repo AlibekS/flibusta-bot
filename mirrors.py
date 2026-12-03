@@ -93,7 +93,7 @@ class MirrorManager:
         remote_list_url=None,
         state_file="mirror_state.json",
         tor_proxy=None,
-        probe_timeout=10,
+        probe_timeout=15,
         request_timeout=15,
         tor_timeout=45,
         check_interval=600,
@@ -387,6 +387,10 @@ def from_env():
         ),
         state_file=os.environ.get("MIRROR_STATE_FILE", "mirror_state.json"),
         tor_proxy=os.environ.get("TOR_PROXY") or None,
+        # Проверка не должна быть строже обычного запроса: иначе медленная,
+        # но живая Флибуста признаётся «мёртвой», и бот на минуту отвечает
+        # всем «библиотека недоступна».
+        probe_timeout=int(os.environ.get("MIRROR_PROBE_TIMEOUT", "15")),
         check_interval=int(os.environ.get("MIRROR_CHECK_INTERVAL", "600")),
         max_concurrency=int(os.environ.get("FLIBUSTA_MAX_CONCURRENCY", "6")),
     )
