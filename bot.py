@@ -90,6 +90,49 @@ search_cache = TTLCache(maxsize=1000, ttl=int(os.environ.get("SEARCH_CACHE_TTL",
 file_id_cache = TTLCache(maxsize=5000, ttl=30 * 24 * 3600)
 
 
+FORMAT_BUTTONS = OrderedDict([
+    ("epub", "📘 EPUB"),
+    ("fb2", "📄 FB2"),
+    ("mobi", "📱 MOBI"),
+    ("pdf", "📕 PDF"),
+    ("djvu", "📗 DJVU"),
+    ("txt", "📝 TXT"),
+    ("rtf", "📝 RTF"),
+    ("doc", "📝 DOC"),
+    ("docx", "📝 DOCX"),
+    ("download", "💾 Оригинал"),
+])
+DEFAULT_FORMATS = ["epub", "fb2", "mobi"]
+
+BLOCKED_TEXT = (
+    "🔒 Эта книга недоступна для скачивания на Флибусте — скорее всего, "
+    "её удалили по требованию правообладателя.\n\n"
+    "Попробуйте другое издание из результатов поиска."
+)
+
+# Доступные форматы книги: страницу /b/ID не перекачиваем на каждый клик
+formats_cache = TTLCache(maxsize=2000, ttl=6 * 3600)
+
+
+def remember_opds_formats(entry, book_id):
+    """Запоминает форматы из OPDS-записи (ссылки acquisition). Тогда при
+    выборе книги не нужно открывать её HTML-страницу — это лишний и самый
+    медленный запрос к Флибусте. Пустой список не сохраняем: «нет ссылок в
+    OPDS» ещё не значит, что книга заблокирована."""
+    pattern = re.compile(rf'/b/{book_id}/([a-z0-9]+)/?$')
+    found = []
+    for link in entry.find_all('link'):
+        rel = link.get('rel') or ''
+        if 'acquisition' not in (' '.join(rel) if isinstance(rel, list) else rel):
+            continue
+        m = pattern.search(urllib.parse.urlsplit(link.get('href', '')).path)
+        if m and m.group(1) in FORMAT_BUTTONS and m.group(1) not in found:
+            found.append(m.group(1))
+    if found:
+        found.sort(key=list(FORMAT_BUTTONS).index)
+        formats_cache.set(book_id, found)
+
+
 def is_opds(res):
     return mirrors.looks_like_opds(res.text)
 
@@ -129,6 +172,7 @@ def fetch_opds_books(search_term):
             author_elem = entry.find('author')
             b_author = author_elem.find('name').text if author_elem and author_elem.find('name') else "Неизвестен"
             if b_id:
+                remember_opds_formats(entry, b_id)
                 found.append({'id': b_id, 'title': b_title, 'author': b_author})
     except requests.RequestException as e:
         log.warning("OPDS-поиск книг '%s' не удался: %s", search_term, e)
@@ -170,6 +214,7 @@ def fetch_author_books_opds(author_name, title_keywords):
                 # Проверяем, содержатся ли ключевые слова в названии книги
                 title_lower = b_title.lower()
                 if b_id and any(kw.lower() in title_lower for kw in title_keywords):
+                    remember_opds_formats(entry, b_id)
                     found.append({'id': b_id, 'title': b_title, 'author': author_real_name})
     except requests.RequestException as e:
         log.warning("Поиск по автору '%s' не удался: %s", author_name, e)
@@ -317,28 +362,6 @@ def handle_search(message):
     bot.send_message(message.chat.id, text, parse_mode='HTML', reply_markup=markup)
 
 
-FORMAT_BUTTONS = OrderedDict([
-    ("epub", "📘 EPUB"),
-    ("fb2", "📄 FB2"),
-    ("mobi", "📱 MOBI"),
-    ("pdf", "📕 PDF"),
-    ("djvu", "📗 DJVU"),
-    ("txt", "📝 TXT"),
-    ("rtf", "📝 RTF"),
-    ("doc", "📝 DOC"),
-    ("docx", "📝 DOCX"),
-    ("download", "💾 Оригинал"),
-])
-DEFAULT_FORMATS = ["epub", "fb2", "mobi"]
-
-BLOCKED_TEXT = (
-    "🔒 Эта книга недоступна для скачивания на Флибусте — скорее всего, "
-    "её удалили по требованию правообладателя.\n\n"
-    "Попробуйте другое издание из результатов поиска."
-)
-
-# Доступные форматы книги: страницу /b/ID не перекачиваем на каждый клик
-formats_cache = TTLCache(maxsize=2000, ttl=6 * 3600)
 # Защита от повторных нажатий, пока идёт скачивание
 _downloads_in_progress = set()
 _downloads_lock = threading.Lock()
@@ -381,6 +404,15 @@ def get_book_formats(book_id):
     return found
 
 
+def formats_markup(book_id, formats):
+    markup = telebot.types.InlineKeyboardMarkup(row_width=3)
+    markup.add(*[
+        telebot.types.InlineKeyboardButton(FORMAT_BUTTONS[f], callback_data=f"dl_{book_id}_{f}")
+        for f in formats
+    ])
+    return markup
+
+
 @bot.callback_query_handler(func=lambda call: call.data.startswith('book_'))
 def callback_book_select(call):
     book_id = call.data.split('_')[1]
@@ -390,18 +422,16 @@ def callback_book_select(call):
     try:
         formats = get_book_formats(book_id)
     except MirrorUnavailable:
-        bot.send_message(call.message.chat.id, UNAVAILABLE_TEXT)
-        return
+        # Страница книги не открылась, но это не повод сдаваться: показываем
+        # стандартные форматы, скачивание само попробует ещё раз.
+        log.warning("Страница книги %s недоступна, показываю стандартные форматы", book_id)
+        formats = None
 
     if formats == []:
         bot.send_message(call.message.chat.id, BLOCKED_TEXT)
         return
 
-    markup = telebot.types.InlineKeyboardMarkup(row_width=3)
-    markup.add(*[
-        telebot.types.InlineKeyboardButton(FORMAT_BUTTONS[f], callback_data=f"dl_{book_id}_{f}")
-        for f in (formats or DEFAULT_FORMATS)
-    ])
+    markup = formats_markup(book_id, formats or DEFAULT_FORMATS)
 
     # Отправляем новым сообщением, чтобы не затирать список результатов —
     # так пользователь может вернуться и выбрать другую книгу.
@@ -457,13 +487,24 @@ def _download(call, book_id, fmt):
             # Перепроверяем страницу книги: если ссылок на скачивание нет
             # совсем — значит, книга заблокирована, а не «нет формата».
             formats_cache.set(book_id, None)
-            formats = get_book_formats(book_id)
+            try:
+                formats = get_book_formats(book_id)
+            except MirrorUnavailable:
+                formats = None
             if formats == []:
                 bot.send_message(call.message.chat.id, BLOCKED_TEXT)
-            else:
+            elif formats and fmt not in formats:
                 bot.send_message(
                     call.message.chat.id,
-                    f"⚠️ Формат <b>{fmt.upper()}</b> недоступен для этой книги. Попробуйте другой формат.",
+                    f"⚠️ Формата <b>{fmt.upper()}</b> нет у этой книги. Выберите другой:",
+                    parse_mode='HTML', reply_markup=formats_markup(book_id, formats),
+                )
+            else:
+                # Формат у книги есть (или неизвестно), просто Флибуста не отдала файл
+                bot.send_message(
+                    call.message.chat.id,
+                    f"⚠️ Флибуста не отдала файл <b>{fmt.upper()}</b>. "
+                    "Попробуйте ещё раз через минуту или выберите другой формат.",
                     parse_mode='HTML',
                 )
             return
