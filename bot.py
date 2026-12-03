@@ -502,7 +502,9 @@ def _download(call, book_id, fmt):
             pass  # file_id протух — скачаем заново
 
     try:
-        res = flibusta.get(f"/b/{book_id}/{fmt}", validate=is_book_file, timeout=90)
+        # Свой путь для файлов: если зеркало не отдаёт файл, сразу пробуем
+        # остальные, без долгой перепроверки основного зеркала.
+        res = flibusta.fetch_file(f"/b/{book_id}/{fmt}", validate=is_book_file)
         if res.status_code != 200 or not is_book_file(res):
             log.warning(
                 "Книга %s (%s) не скачалась: HTTP %s, %s, %s, начало ответа: %r",
@@ -559,7 +561,12 @@ def _download(call, book_id, fmt):
         if sent.document:
             file_id_cache.set((book_id, fmt), sent.document.file_id)
     except MirrorUnavailable:
-        bot.send_message(call.message.chat.id, UNAVAILABLE_TEXT)
+        bot.send_message(
+            call.message.chat.id,
+            f"😔 Ни одно зеркало Флибусты сейчас не отдаёт файл <b>{fmt.upper()}</b>. "
+            "Попробуйте чуть позже или другой формат.",
+            parse_mode='HTML',
+        )
     except Exception:
         log.exception("Ошибка скачивания книги %s (%s)", book_id, fmt)
         bot.send_message(call.message.chat.id, "⚠️ Ошибка при загрузке файла. Попробуйте другой формат.")

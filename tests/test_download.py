@@ -36,6 +36,9 @@ class Resp:
         self.content = content if content is not None else text.encode()
         self.headers = {"content-type": ctype}
 
+    def close(self):
+        pass
+
 
 class FakeSession:
     def __init__(self):
@@ -129,6 +132,11 @@ class DownloadTest(unittest.TestCase):
         args, kw = bot.bot.send_message.call_args
         self.assertIn("нет у этой книги", args[1])
         self.assertIn("reply_markup", kw)
+
+    def test_download_all_mirrors_down(self):
+        with mock.patch.object(self.fl, "fetch_file", side_effect=bot.MirrorUnavailable("down")):
+            bot.callback_download(call("dl_100_epub"))
+        self.assertIn("Ни одно зеркало", bot.bot.send_message.call_args[0][1])
 
     def test_repeat_click_ignored(self):
         bot._downloads_in_progress.add((7, "100", "epub"))

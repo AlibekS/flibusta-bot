@@ -99,6 +99,7 @@ class MirrorManager:
         check_interval=600,
         failover_cooldown=60,
         max_concurrency=6,
+        file_timeout=30,
         session=None,
     ):
         self.session = session or requests.Session()
@@ -111,6 +112,7 @@ class MirrorManager:
         self.tor_timeout = tor_timeout
         self.check_interval = check_interval
         self.failover_cooldown = failover_cooldown
+        self.file_timeout = file_timeout
 
         all_static = [m for m in map(normalize, mirrors or DEFAULT_MIRRORS) if m]
         onions = [m for m in map(normalize, onion_mirrors or DEFAULT_ONION_MIRRORS) if m]
@@ -123,6 +125,14 @@ class MirrorManager:
         self._pool = ThreadPoolExecutor(max_workers=12, thread_name_prefix="probe")
         # Не заваливаем один сайт десятком одновременных запросов от одного IP
         self._sem = threading.BoundedSemaphore(max_concurrency)
+        # Скачивание файлов идёт в отдельном пуле, чтобы долгие загрузки не
+        # занимали потоки проверки зеркал.
+        self._file_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="file")
+        # Зеркало, с которого в последний раз удалось скачать файл. Бывает,
+        # что поиск на зеркале работает, а скачивание — нет (так было с
+        # flibusta.is: поиск за 4 с, файл — 504 через минуту), поэтому для
+        # файлов помним своё зеркало отдельно от основного.
+        self._file_base = None
 
         saved = self._load_state()
         if saved and is_onion(saved) and not self.tor_proxy:
@@ -356,6 +366,79 @@ class MirrorManager:
                 self.failover(failed_base=base)
         return r
 
+    # ---------- скачивание файлов ----------
+
+    def _fetch_from(self, base, path, cancel=None):
+        """Один запрос файла к одному зеркалу. Возвращает ответ с
+        прочитанным телом или None, если зеркало подвело (ошибка сети,
+        таймаут, 5xx/403/429/451). Таймаут — на ожидание каждого блока
+        данных, а не на всю загрузку, поэтому большой файл докачается."""
+        timeout = self.tor_timeout if is_onion(base) else self.file_timeout
+        kwargs = self._request_kwargs(base, timeout)
+        kwargs["timeout"] = (min(10, kwargs["timeout"]), kwargs["timeout"])
+        t = time.time()
+        try:
+            with self._sem:
+                r = self.session.get(urllib.parse.urljoin(base + "/", path), stream=True, **kwargs)
+                if r.status_code in BAD_STATUSES:
+                    log.info("Файл %s с %s: HTTP %s за %.1f с", path, base, r.status_code, time.time() - t)
+                    r.close()
+                    return None
+                if cancel is not None and cancel.is_set():
+                    r.close()  # другое зеркало уже отдало файл
+                    return None
+                r.content  # читаем тело целиком
+        except requests.RequestException as e:
+            log.info("Файл %s с %s: %s за %.1f с", path, base, type(e).__name__, time.time() - t)
+            return None
+        log.info("Файл %s с %s: HTTP %s за %.1f с", path, base, r.status_code, time.time() - t)
+        return r
+
+    def fetch_file(self, path, validate=None):
+        """Скачивание файла с запасными зеркалами.
+
+        Сначала пробуем зеркало, с которого последний раз удалось скачать
+        (или текущее). Если оно подвело — пробуем все остальные параллельно
+        и берём первый настоящий файл; зеркало, которое его отдало,
+        запоминаем для следующих скачиваний. Основное зеркало (для поиска)
+        не трогаем и его здоровье не перепроверяем.
+
+        validate(response) -> bool: «это файл, а не HTML-страница». Если
+        первое зеркало ответило без сбоя, но не файлом (книга заблокирована,
+        формата нет), ответ возвращается сразу — другие зеркала ответят так
+        же. Если ни одно зеркало не ответило — MirrorUnavailable.
+        """
+        def ok(r):
+            return r.status_code == 200 and (validate is None or validate(r))
+
+        first = self._file_base or self._current
+        r = self._fetch_from(first, path)
+        if r is not None:
+            if ok(r):
+                self._file_base = first
+            return r
+
+        others = [c for c in self.candidates() if c != first]
+        log.warning("Зеркало %s не отдало файл %s, пробую другие: %s", first, path, others)
+        cancel = threading.Event()
+        futures = {self._file_pool.submit(self._fetch_from, c, path, cancel): c for c in others}
+        fallback = None
+        for fut in as_completed(futures):
+            r = fut.result()
+            if r is None:
+                continue
+            if ok(r):
+                cancel.set()
+                base = futures[fut]
+                if base != self._file_base:
+                    log.warning("Файлы теперь скачиваю с зеркала %s", base)
+                self._file_base = base
+                return r
+            fallback = fallback or r
+        if fallback is not None:
+            return fallback
+        raise MirrorUnavailable(f"Ни одно зеркало не отдало {path}")
+
     # ---------- фоновая проверка ----------
 
     def start_background_check(self):
@@ -396,4 +479,7 @@ def from_env():
                                          os.environ.get("FLIBUSTA_TIMEOUT", "30"))),
         check_interval=int(os.environ.get("MIRROR_CHECK_INTERVAL", "600")),
         max_concurrency=int(os.environ.get("FLIBUSTA_MAX_CONCURRENCY", "6")),
+        # Сколько ждать начала (и каждого следующего блока) файла, прежде чем
+        # идти за ним на другое зеркало
+        file_timeout=int(os.environ.get("FILE_TIMEOUT", "30")),
     )
