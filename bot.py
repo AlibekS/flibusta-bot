@@ -318,6 +318,32 @@ def _search_books(query):
     return results
 
 
+class KeepAction:
+    """Держит статус «печатает…»/«отправляет файл…», пока идёт долгий запрос.
+    Telegram сам гасит его через 5 с, а Флибуста может отвечать десятки
+    секунд — без этого кажется, что бот завис."""
+
+    def __init__(self, chat_id, action):
+        self.chat_id, self.action = chat_id, action
+        self._stop = threading.Event()
+
+    def _loop(self):
+        while True:
+            try:
+                bot.send_chat_action(self.chat_id, self.action)
+            except Exception:
+                pass
+            if self._stop.wait(4):
+                return
+
+    def __enter__(self):
+        threading.Thread(target=self._loop, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop.set()
+
+
 UNAVAILABLE_TEXT = "😔 Библиотека сейчас недоступна. Попробуйте, пожалуйста, чуть позже."
 
 
@@ -332,9 +358,9 @@ def handle_search(message):
     if not query or query.startswith('/'):
         return
 
-    bot.send_chat_action(message.chat.id, 'typing')
     try:
-        books = search_books(query)
+        with KeepAction(message.chat.id, 'typing'):
+            books = search_books(query)
     except MirrorUnavailable:
         bot.send_message(message.chat.id, UNAVAILABLE_TEXT)
         return
@@ -417,10 +443,10 @@ def formats_markup(book_id, formats):
 def callback_book_select(call):
     book_id = call.data.split('_')[1]
     bot.answer_callback_query(call.id)
-    bot.send_chat_action(call.message.chat.id, 'typing')
 
     try:
-        formats = get_book_formats(book_id)
+        with KeepAction(call.message.chat.id, 'typing'):
+            formats = get_book_formats(book_id)
     except MirrorUnavailable:
         # Страница книги не открылась, но это не повод сдаваться: показываем
         # стандартные форматы, скачивание само попробует ещё раз.
@@ -459,15 +485,14 @@ def callback_download(call):
 
     try:
         bot.answer_callback_query(call.id, f"Скачиваю в формате {fmt.upper()}...")
-        _download(call, book_id, fmt)
+        with KeepAction(call.message.chat.id, 'upload_document'):
+            _download(call, book_id, fmt)
     finally:
         with _downloads_lock:
             _downloads_in_progress.discard(key)
 
 
 def _download(call, book_id, fmt):
-    bot.send_chat_action(call.message.chat.id, 'upload_document')
-
     cached_id = file_id_cache.get((book_id, fmt))
     if cached_id:
         try:
