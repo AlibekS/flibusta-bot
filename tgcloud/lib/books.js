@@ -33,9 +33,9 @@ export async function rememberSearch(query, books) {
   await cache.set(searchKey(q), { q, books }, { ttl: SEARCH_CACHE_TTL });
 }
 
-export const cachedFormats = (bookId) => cache.get(`formats:${bookId}`);
+export const cachedFormats = (bookId) => cache.get(`formats2:${bookId}`);
 const rememberFormats = (bookId, formats) =>
-  cache.set(`formats:${bookId}`, formats, { ttl: FORMATS_CACHE_TTL });
+  cache.set(`formats2:${bookId}`, formats, { ttl: FORMATS_CACHE_TTL });
 
 // Название нужно для имени файла, а в кнопке скачивания есть только номер книги
 export const rememberTitles = (books) =>
@@ -51,9 +51,16 @@ export function mergeBooks(groups) {
   return [...byId.values()].slice(0, MAX_RESULTS);
 }
 
+/** OPDS-лента → { entries, otherEngine }. */
 async function opds(client, path) {
   const { status, text } = await client.get(path, looksLikeOpds);
-  return status === 200 ? parseOpds(text) : [];
+  if (status !== 200) return { entries: [], otherEngine: false };
+  // flibusta.site работает на другом движке, его выдаёт шаблон поиска в ленте.
+  // Он приписывает fb2 и epub всем книгам подряд, даже если их нет. Без
+  // форматов бот посмотрит настоящие на странице книги.
+  const otherEngine = text.includes('?q={searchTerms}');
+  const entries = parseOpds(text).map((e) => (otherEngine ? { ...e, formats: [] } : e));
+  return { entries, otherEngine };
 }
 
 async function toBooks(entries) {
@@ -65,14 +72,11 @@ async function toBooks(entries) {
 
 async function byTitle(client, term) {
   const q = encodeURIComponent(term);
-  const { status, text } = await client.get(`/opds/search?searchType=books&searchTerm=${q}`, looksLikeOpds);
-  if (status !== 200) return [];
-  const entries = parseOpds(text);
-  // flibusta.site работает на другом движке: searchTerm он не понимает и ждёт
-  // запрос в q, о чём сообщает шаблоном в самой ленте. Слать q всем нельзя:
-  // flibusta.is отвечает на него 404.
-  if (!entries.length && text.includes('?q={searchTerms}')) return toBooks(await opds(client, `/opds/search?q=${q}`));
-  return toBooks(entries);
+  const { entries, otherEngine } = await opds(client, `/opds/search?searchType=books&searchTerm=${q}`);
+  if (entries.length || !otherEngine) return toBooks(entries);
+  // Другой движок не понимает searchTerm и ждёт запрос в q. Слать q всем
+  // нельзя: flibusta.is отвечает на него 404.
+  return toBooks((await opds(client, `/opds/search?q=${q}`)).entries);
 }
 
 async function byWebSearch(client, query) {
@@ -97,7 +101,8 @@ async function byAuthor(client, name, titleWords) {
 
 async function findAuthors(client, name) {
   const q = encodeURIComponent(name);
-  const found = (await opds(client, `/opds/search?searchType=authors&searchTerm=${q}`)).find((e) => e.authorId);
+  const { entries } = await opds(client, `/opds/search?searchType=authors&searchTerm=${q}`);
+  const found = entries.find((e) => e.authorId);
   if (found) return [{ id: found.authorId, name: found.title || name }];
   // Движок flibusta.site искать авторов в OPDS не умеет, поэтому берём их со
   // страницы поиска. Там бывают однофамильцы и дубли.

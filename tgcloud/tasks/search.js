@@ -1,6 +1,6 @@
 import { cache } from 'sdk';
 import { queryWords, rememberSearch, searchBooks, searchByWords } from '../lib/books.js';
-import { claim, isCurrent, relaunch } from '../lib/jobs.js';
+import { claim, isCurrent, relaunch, retryLater } from '../lib/jobs.js';
 import { createClient, MirrorUnavailable } from '../lib/mirrors.js';
 import { removeStatus, send, sendResults, TEXT } from '../lib/ui.js';
 
@@ -18,6 +18,7 @@ export default async function (job) {
   }
 
   if (!books.length && !(await isCurrent(job))) return;
+  if (failure && (await retryLater(job))) return;
 
   // Второй этап — отдельной задачей, чтобы у него был свой запас времени
   if (!failure && !books.length && !byWords && queryWords(query).length > 1) {

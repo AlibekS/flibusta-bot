@@ -1,13 +1,13 @@
 import { api, InputFile, kv } from 'sdk';
 import { cachedTitle, loadFormats } from '../lib/books.js';
 import { FILE_LIMIT } from '../lib/config.js';
-import { claim, isCurrent } from '../lib/jobs.js';
+import { claim, isCurrent, retryLater } from '../lib/jobs.js';
 import { createClient, fetchFile, MirrorUnavailable } from '../lib/mirrors.js';
-import { bookFilename, filenameFrom } from '../lib/parse.js';
-import { quietly, send, sendFormats, TEXT } from '../lib/ui.js';
+import { bookFilename, filenameFrom, formatOf } from '../lib/parse.js';
+import { quietly, removeStatus, send, sendFormats, TEXT } from '../lib/ui.js';
 
 export default async function (job) {
-  const { chatId, bookId, fmt } = job.input;
+  const { chatId, fmt, statusId } = job.input;
   await quietly(api.sendChatAction({ chat_id: chatId, action: 'upload_document' }));
 
   let reply;
@@ -15,11 +15,13 @@ export default async function (job) {
     reply = await prepare(job);
   } catch (e) {
     console.error(e);
-    if (!(await isCurrent(job))) return;
+    if (!(await isCurrent(job)) || (await retryLater(job))) return;
     const text = e instanceof MirrorUnavailable ? TEXT.noMirror(fmt) : TEXT.notServed(fmt);
     reply = () => send(chatId, text);
   }
-  if (await claim(job)) await reply();
+  if (!(await claim(job))) return;
+  await reply();
+  await removeStatus(chatId, statusId);
 }
 
 /** Скачивает книгу и возвращает функцию, которая ответит пользователю. */
@@ -30,7 +32,7 @@ async function prepare({ input: { chatId, bookId, fmt }, attempt }) {
     // Нет ссылок совсем — книга заблокирована, нет одной — нет формата
     const formats = await loadFormats(await createClient(), bookId).catch(() => null);
     if (formats?.length === 0) return () => send(chatId, TEXT.blocked);
-    if (formats && !formats.includes(fmt)) return () => sendFormats(chatId, bookId, formats, TEXT.noFormat(fmt));
+    if (formats && !formats.some((f) => f.split('.').includes(fmt))) return () => sendFormats(chatId, bookId, formats, TEXT.noFormat(fmt));
     return () => send(chatId, TEXT.notServed(fmt));
   }
 
@@ -39,12 +41,15 @@ async function prepare({ input: { chatId, bookId, fmt }, attempt }) {
   if (!bytes) return () => send(chatId, TEXT.tooBig);
 
   const original = filenameFrom(res.headers.get('content-disposition'),
-    `book_${bookId}.${fmt === 'download' ? 'bin' : fmt}`);
+    res.url.match(/\/([^/?]+\.[a-z0-9]{2,5})(?:\?|$)/i)?.[1] ?? `book_${bookId}.${fmt === 'download' ? 'bin' : fmt}`);
+  // На просьбу о fb2 Флибуста может молча отдать оригинал в epub
+  const actual = fmt === 'download' ? fmt : formatOf(original) ?? fmt;
+  const caption = actual === fmt ? undefined : TEXT.otherFormat(fmt, actual);
   const name = bookFilename(await quietly(cachedTitle(bookId)), original);
   return async () => {
     try {
-      const sent = await api.sendDocument({ chat_id: chatId, document: new InputFile(bytes, name) });
-      if (sent.document) await kv.set(`file:${bookId}:${fmt}`, sent.document.file_id);
+      const sent = await api.sendDocument({ chat_id: chatId, document: new InputFile(bytes, name), caption });
+      if (sent.document) await kv.set(`doc:${bookId}:${actual}`, sent.document.file_id);
     } catch (e) {
       console.error(e);
       await send(chatId, TEXT.notServed(fmt));
