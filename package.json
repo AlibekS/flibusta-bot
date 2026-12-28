@@ -1,0 +1,12 @@
+{
+  "name": "flibusta-bot",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --import ./tests/serverless/setup.js --test tests/serverless/*.test.js",
+    "deploy": "tgcloud push"
+  },
+  "devDependencies": {
+    "@tgcloud/cli": "^0.3.0"
+  }
+}

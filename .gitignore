@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 mirror_state.json
 .env
+node_modules/
+.tgcloud/

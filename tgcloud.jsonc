@@ -1,0 +1,7 @@
+{
+  "$schema": "./node_modules/@tgcloud/cli/schema/tgcloud.json",
+  "schedules": {
+    // Каждые 10 минут, время в UTC
+    "check-mirrors": { "task": "checkMirrors", "cron": "*/10 * * * *" }
+  }
+}

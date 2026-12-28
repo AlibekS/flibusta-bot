@@ -1,0 +1,28 @@
+# Публикует бота на Telegram Serverless. Запуск вручную:
+# Actions → «Публикация в Telegram» → Run workflow.
+name: Публикация в Telegram
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency: deploy-serverless
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      # --force: у CI нет истории прошлых публикаций, источник правды — репозиторий
+      - run: npx tgcloud push --force
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+      - run: npx tgcloud webhook sync
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
