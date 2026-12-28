@@ -2,7 +2,9 @@
 
 import { api } from 'sdk';
 import { rememberTitles } from './books.js';
-import { DEFAULT_FORMATS, FORMAT_BUTTONS } from './formats.js';
+import { DEFAULT_FORMATS, formatLabel } from './formats.js';
+
+const nameOf = (fmt) => (fmt === 'download' ? 'оригинал' : fmt.toUpperCase());
 
 export const TEXT = {
   welcome: '👋 Привет! Напишите название книги или автора, и я найду её на Флибусте.',
@@ -16,12 +18,14 @@ export const TEXT = {
     '🔒 Эта книга недоступна для скачивания на Флибусте — скорее всего, ' +
     'её удалили по требованию правообладателя.\n\n' +
     'Попробуйте другое издание из результатов поиска.',
-  noFormat: (fmt) => `⚠️ Формата ${fmt.toUpperCase()} нет у этой книги. Выберите другой:`,
+  downloading: (fmt) => `⏳ Скачиваю ${nameOf(fmt)}…`,
+  otherFormat: (fmt, actual) => `ℹ️ ${nameOf(fmt)} у этой книги нет, на Флибусте только ${nameOf(actual)}.`,
+  noFormat: (fmt) => `⚠️ Формата ${nameOf(fmt)} нет у этой книги. Выберите другой:`,
   notServed: (fmt) =>
-    `⚠️ Флибуста не отдала файл ${fmt.toUpperCase()}. ` +
+    `⚠️ Флибуста не отдала файл ${nameOf(fmt)}. ` +
     'Попробуйте ещё раз через минуту или выберите другой формат.',
   noMirror: (fmt) =>
-    `😔 Ни одно зеркало Флибусты сейчас не отдаёт файл ${fmt.toUpperCase()}. ` +
+    `😔 Ни одно зеркало Флибусты сейчас не отдаёт файл ${nameOf(fmt)}. ` +
     'Попробуйте чуть позже или другой формат.',
 };
 
@@ -61,8 +65,8 @@ export async function sendResults(chatId, query, books) {
 export function sendFormats(chatId, bookId, formats, text = TEXT.chooseFormat) {
   if (formats?.length === 0) return send(chatId, TEXT.blocked);
   const buttons = (formats ?? DEFAULT_FORMATS).map((f) => ({
-    text: FORMAT_BUTTONS[f],
-    callback_data: `dl_${bookId}_${f}`,
+    text: formatLabel(f),
+    callback_data: `dl_${bookId}_${f.split('.')[0]}`,
   }));
   const rows = [];
   for (let i = 0; i < buttons.length; i += 3) rows.push(buttons.slice(i, i + 3));

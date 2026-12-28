@@ -35,7 +35,7 @@ function element(xml, name) {
 /** Путь без домена: ссылки бывают абсолютными и со старым доменом. */
 export const pathOf = (href) => href.replace(/^(?:https?:)?\/\/[^/]+/i, '').replace(/[?#].*$/, '');
 
-const byFormatOrder = (a, b) => FORMATS.indexOf(a) - FORMATS.indexOf(b);
+const byFormatOrder = (a, b) => FORMATS.indexOf(a.split('.')[0]) - FORMATS.indexOf(b.split('.')[0]);
 
 export const looksLikeOpds = (text) => {
   const head = text.slice(0, 5000);
@@ -118,11 +118,13 @@ export function parseWebAuthors(html) {
 /** Форматы со страницы книги; [] — ссылок нет, книга заблокирована. */
 export function parseBookFormats(html, bookId) {
   const found = [];
-  for (const m of html.matchAll(/<a\b([^>]*)>/gi)) {
+  for (const m of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
     const link = pathOf(attrs(m[1]).href ?? '').match(/^\/b\/(\d+)\/([a-z0-9]+)\/?$/);
-    if (link && link[1] === String(bookId) && FORMATS.includes(link[2]) && !found.includes(link[2])) {
-      found.push(link[2]);
-    }
+    if (!link || link[1] !== String(bookId) || !FORMATS.includes(link[2])) continue;
+    // «(скачать epub)» — есть только оригинал, и это его формат
+    const ext = link[2] === 'download' && stripTags(m[2]).match(/скачать\s+([a-z0-9]+)/i)?.[1].toLowerCase();
+    const format = FORMATS.includes(ext) ? `download.${ext}` : link[2];
+    if (!found.includes(format)) found.push(format);
   }
   return found.sort(byFormatOrder);
 }
@@ -136,6 +138,12 @@ export function bookFilename(title, original) {
     .slice(0, 100).join('').replace(/^[\s.]+|[\s.]+$/g, '');
   const ext = original.match(/(?:\.(?:fb2|epub|mobi|pdf|djvu|txt|rtf|docx?|html?))?\.[a-z0-9]{2,5}$/i)?.[0] ?? '';
   return name ? name + ext : original;
+}
+
+/** Настоящий формат по имени файла: «857081.fb2.zip» → fb2; неизвестный — null. */
+export function formatOf(filename) {
+  const ext = filename.toLowerCase().match(/\.([a-z0-9]+)(?:\.zip)?$/)?.[1];
+  return ext !== 'download' && FORMATS.includes(ext) ? ext : null;
 }
 
 /** Имя файла из Content-Disposition; Флибуста шлёт UTF-8 байтами latin-1. */

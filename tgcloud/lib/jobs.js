@@ -7,14 +7,14 @@
 // могут идти одновременно, отвечает та, что первой вызовет claim().
 
 import { kv, tasks } from 'sdk';
-import { JOB_TTL, LAST_WATCHDOG_DELAY, MAX_ATTEMPTS, WATCHDOG_DELAY } from './config.js';
+import { JOB_TTL, LAST_WATCHDOG_DELAY, MAX_ATTEMPTS, RETRY_DELAY, WATCHDOG_DELAY } from './config.js';
 
 const key = (id) => `job:${id}`;
 
-async function launch(job) {
-  await tasks.enqueue(job.kind, job);
+async function launch(job, delay = 0) {
+  await tasks.enqueue(job.kind, job, { delay });
   await tasks.enqueue('watchdog', { id: job.id, run: job.run }, {
-    delay: job.attempt < MAX_ATTEMPTS ? WATCHDOG_DELAY : LAST_WATCHDOG_DELAY,
+    delay: delay + (job.attempt < MAX_ATTEMPTS ? WATCHDOG_DELAY : LAST_WATCHDOG_DELAY),
   });
 }
 
@@ -32,10 +32,17 @@ export async function startJob(kind, id, input) {
 }
 
 /** Следующий запуск той же работы: повтор или второй этап. */
-export async function relaunch(job, changes) {
+export async function relaunch(job, changes, delay) {
   const next = { ...job, ...changes, run: job.run + 1 };
   await kv.set(key(job.id), next, { ttl: JOB_TTL });
-  await launch(next);
+  await launch(next, delay);
+}
+
+/** Повтор чуть позже после быстрой ошибки. false — попытки кончились. */
+export async function retryLater(job) {
+  if (job.attempt >= MAX_ATTEMPTS) return false;
+  await relaunch(job, { attempt: job.attempt + 1 }, RETRY_DELAY);
+  return true;
 }
 
 export const getJob = (id) => kv.get(key(id), { consistent: true });

@@ -4,7 +4,7 @@ import { calls, drain, HANG, kv, requests, reset } from './fake-sdk.js';
 import onMessage from '../../tgcloud/handlers/message.js';
 import onCallback from '../../tgcloud/handlers/callback_query.js';
 import checkMirrors from '../../tgcloud/tasks/checkMirrors.js';
-import { bookFilename, filenameFrom, parseBookFormats, parseOpds, parseWebAuthors, parseWebSearch } from '../../tgcloud/lib/parse.js';
+import { bookFilename, filenameFrom, formatOf, parseBookFormats, parseOpds, parseWebAuthors, parseWebSearch } from '../../tgcloud/lib/parse.js';
 import { parseMirrorList } from '../../tgcloud/lib/mirrors.js';
 
 for (const level of ['log', 'warn', 'error']) console[level] = () => {};
@@ -194,7 +194,8 @@ for (const [name, routes] of [['лежат', {}], ['висят', { 'flibusta.is'
     await onCallback(click('dl_1_epub'));
     await drain();
     assert.match(lastText(), /Ни одно зеркало/);
-    assert.equal(sent('sendMessage').length, 3);
+    assert.equal(sent('sendMessage').length, 4, 'ещё статус и один ответ');
+    assert.equal(sent('deleteMessage').length, 2, 'оба статуса убраны');
   });
 }
 
@@ -235,6 +236,50 @@ test('Скачивание: файл с запасного зеркала, по�
   await onCallback(click('dl_1_epub'));
   assert.equal(sent('sendDocument').at(-1).document, 'FILE_ID');
   assert.equal(requests.length, before);
+});
+
+test('Форматы: оригинал с настоящим расширением', () => {
+  const html = '<a href="/b/5/read">(читать)</a> <a href="/b/5/download">(скачать epub)</a>';
+  assert.deepEqual(parseBookFormats(html, 5), ['download.epub']);
+  assert.deepEqual(['1.fb2.zip', 'Klir.5.epub', '1.zip', 'x', 'a.download'].map(formatOf), ['fb2', 'epub', null, null, null]);
+});
+
+test('Есть только EPUB: одна кнопка, а на просьбу о FB2 — честная подпись', async () => {
+  const hint = '<link rel="search" href="/opds/search?q={searchTerms}"/>';
+  const lies = ['fb2', 'epub'].map((f) => `<link rel="http://opds-spec.org/acquisition" href="/b/5/${f}"/>`).join('');
+  const original = { body: 'EPUB', url: 'https://static.x/b.usr/Klir.5.epub', headers: { 'content-type': 'application/octet-stream' } };
+  reset(byHost({
+    'flibusta.is': ({ pathname }) => {
+      if (pathname === '/b/5') return page('<a href="/b/5/download">(скачать epub)</a>');
+      if (pathname.startsWith('/b/5/')) return original;
+      return pathname === '/booksearch' ? page('') : { body: feed(hint + entry(5, 'Привычки', 'Клир', lies)) };
+    },
+  }));
+  await onMessage(text('привычки'));
+  await drain();
+  await onCallback(click('book_5'));
+  await drain();
+  assert.deepEqual(sent('sendMessage').at(-1).reply_markup.inline_keyboard, [[{ text: '📘 EPUB', callback_data: 'dl_5_download' }]]);
+  await onCallback(click('dl_5_download'));
+  await drain();
+  await onCallback(click('dl_5_fb2')); // старая кнопка
+  await drain();
+  const [first, second] = sent('sendDocument');
+  assert.deepEqual([first.document.name, first.caption], ['Привычки.epub', undefined]);
+  assert.match(second.caption, /FB2 у этой книги нет.*только EPUB/);
+  assert.equal(await kv.get('doc:5:fb2'), null, 'epub не запоминаем как fb2');
+});
+
+test('Временная ошибка зеркал: ждём и пробуем снова', async () => {
+  let failures = 2; // первая попытка спрашивает flibusta.is дважды
+  reset((url) => {
+    if (!url.includes('flibusta.is')) throw new Error('ENOTFOUND');
+    return failures-- > 0 ? { status: 503 } : { body: 'BOOK', headers: { 'content-type': 'application/zip' } };
+  });
+  await onCallback(click('dl_1_epub'));
+  await drain();
+  assert.equal(sent('sendDocument').length, 1);
+  assert.deepEqual(sent('sendMessage').map((m) => m.text), ['⏳ Скачиваю EPUB…']);
 });
 
 test('Файл называется как книга', async () => {

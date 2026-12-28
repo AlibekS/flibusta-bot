@@ -27,6 +27,8 @@ export const FILE_LIMIT = 30 * 1024 * 1024;
 export const WATCHDOG_DELAY = 20; // секунды
 export const LAST_WATCHDOG_DELAY = 40;
 export const MAX_ATTEMPTS = 3;
+// Зеркала часто отвечают 502/503, а через несколько секунд уже работают
+export const RETRY_DELAY = 5;
 export const JOB_TTL = 600;
 
 export const SEARCH_CACHE_TTL = 3600;
