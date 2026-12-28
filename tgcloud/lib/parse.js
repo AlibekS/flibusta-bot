@@ -127,6 +127,17 @@ export function parseBookFormats(html, bookId) {
   return found.sort(byFormatOrder);
 }
 
+/**
+ * Название книги с расширением исходного файла: «857081.fb2.zip» →
+ * «Мастер и Маргарита.fb2.zip». Без названия имя остаётся прежним.
+ */
+export function bookFilename(title, original) {
+  const name = [...(title ?? '').replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ')]
+    .slice(0, 100).join('').replace(/^[\s.]+|[\s.]+$/g, '');
+  const ext = original.match(/(?:\.(?:fb2|epub|mobi|pdf|djvu|txt|rtf|docx?|html?))?\.[a-z0-9]{2,5}$/i)?.[0] ?? '';
+  return name ? name + ext : original;
+}
+
 /** Имя файла из Content-Disposition; Флибуста шлёт UTF-8 байтами latin-1. */
 export function filenameFrom(disposition, fallback) {
   const raw = (disposition || '').match(/filename="?([^";]+)"?/)?.[1];

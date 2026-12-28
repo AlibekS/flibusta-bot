@@ -37,6 +37,11 @@ export const cachedFormats = (bookId) => cache.get(`formats:${bookId}`);
 const rememberFormats = (bookId, formats) =>
   cache.set(`formats:${bookId}`, formats, { ttl: FORMATS_CACHE_TTL });
 
+// Название нужно для имени файла, а в кнопке скачивания есть только номер книги
+export const rememberTitles = (books) =>
+  Promise.all(books.map((b) => cache.set(`title:${b.id}`, b.title)));
+export const cachedTitle = (bookId) => cache.get(`title:${bookId}`);
+
 /** Первые MAX_RESULTS книг без повторов в порядке приоритета групп. */
 export function mergeBooks(groups) {
   const byId = new Map();

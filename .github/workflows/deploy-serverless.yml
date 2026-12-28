@@ -23,6 +23,13 @@ jobs:
       - run: npx tgcloud push --force
         env:
           TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
-      - run: npx tgcloud webhook sync
+      # push только что обновил вебхук сам, и Telegram может ответить на
+      # повторное обновление «Too Many Requests» — ждём и пробуем снова
+      - run: |
+          for pause in 5 10 20; do
+            sleep "$pause"
+            npx tgcloud webhook sync && exit 0
+          done
+          exit 1
         env:
           TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}

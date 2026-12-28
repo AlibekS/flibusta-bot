@@ -4,7 +4,7 @@ import { calls, drain, HANG, kv, requests, reset } from './fake-sdk.js';
 import onMessage from '../../tgcloud/handlers/message.js';
 import onCallback from '../../tgcloud/handlers/callback_query.js';
 import checkMirrors from '../../tgcloud/tasks/checkMirrors.js';
-import { filenameFrom, parseBookFormats, parseOpds, parseWebAuthors, parseWebSearch } from '../../tgcloud/lib/parse.js';
+import { bookFilename, filenameFrom, parseBookFormats, parseOpds, parseWebAuthors, parseWebSearch } from '../../tgcloud/lib/parse.js';
 import { parseMirrorList } from '../../tgcloud/lib/mirrors.js';
 
 for (const level of ['log', 'warn', 'error']) console[level] = () => {};
@@ -235,6 +235,25 @@ test('Скачивание: файл с запасного зеркала, по�
   await onCallback(click('dl_1_epub'));
   assert.equal(sent('sendDocument').at(-1).document, 'FILE_ID');
   assert.equal(requests.length, before);
+});
+
+test('Файл называется как книга', async () => {
+  assert.equal(bookFilename('Мастер и Маргарита', '857081.fb2.zip'), 'Мастер и Маргарита.fb2.zip');
+  assert.equal(bookFilename('Кто: "я"/ты?..', 'Avtor_Kniga.12.epub'), 'Кто я ты.epub');
+  assert.equal(bookFilename('???', '1.pdf'), '1.pdf');
+  assert.equal(bookFilename(null, '1.pdf'), '1.pdf');
+  assert.equal([...bookFilename('я'.repeat(300), '1.epub')].length, 105);
+
+  reset(byHost({
+    'flibusta.is': ({ pathname }) => (pathname === '/b/1/fb2'
+      ? { body: 'x', headers: { 'content-type': 'application/zip', 'content-disposition': 'attachment; filename="1.fb2.zip"' } }
+      : { body: feed(entry(1, 'Война &amp; мир', 'Толстой')) }),
+  }));
+  await onMessage(text('война'));
+  await drain();
+  await onCallback(click('dl_1_fb2'));
+  await drain();
+  assert.equal(sent('sendDocument')[0].document.name, 'Война & мир.fb2.zip');
 });
 
 test('Скачивание: нет формата и слишком большой файл', async () => {
