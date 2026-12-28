@@ -1,9 +1,9 @@
 import { api, InputFile, kv } from 'sdk';
-import { loadFormats } from '../lib/books.js';
+import { cachedTitle, loadFormats } from '../lib/books.js';
 import { FILE_LIMIT } from '../lib/config.js';
 import { claim, isCurrent } from '../lib/jobs.js';
 import { createClient, fetchFile, MirrorUnavailable } from '../lib/mirrors.js';
-import { filenameFrom } from '../lib/parse.js';
+import { bookFilename, filenameFrom } from '../lib/parse.js';
 import { quietly, send, sendFormats, TEXT } from '../lib/ui.js';
 
 export default async function (job) {
@@ -38,8 +38,9 @@ async function prepare({ input: { chatId, bookId, fmt }, attempt }) {
   const bytes = await readBody(res);
   if (!bytes) return () => send(chatId, TEXT.tooBig);
 
-  const name = filenameFrom(res.headers.get('content-disposition'),
+  const original = filenameFrom(res.headers.get('content-disposition'),
     `book_${bookId}.${fmt === 'download' ? 'bin' : fmt}`);
+  const name = bookFilename(await quietly(cachedTitle(bookId)), original);
   return async () => {
     try {
       const sent = await api.sendDocument({ chat_id: chatId, document: new InputFile(bytes, name) });

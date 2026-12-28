@@ -1,6 +1,7 @@
 // Тексты и отправка сообщений.
 
 import { api } from 'sdk';
+import { rememberTitles } from './books.js';
 import { DEFAULT_FORMATS, FORMAT_BUTTONS } from './formats.js';
 
 export const TEXT = {
@@ -42,7 +43,8 @@ export const removeStatus = (chatId, messageId) =>
 const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const cut = (s, max) => ([...s].length > max ? `${[...s].slice(0, max).join('')}…` : s);
 
-export function sendResults(chatId, query, books) {
+export async function sendResults(chatId, query, books) {
+  await quietly(rememberTitles(books));
   const lines = books.map((b, i) =>
     `<b>${i + 1}. ${escape(cut(b.title, 300))}</b> — <i>${escape(cut(b.author, 100))}</i>\n\n`);
   return send(chatId, `🔍 <b>Результаты поиска «${escape(cut(query, 200))}»:</b>\n\n${lines.join('')}`, {
